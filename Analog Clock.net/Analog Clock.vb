@@ -150,7 +150,7 @@ Public Class AnalogClockControl
             .Clear(Me.BackColor)
 
             Using BluePen As New Pen(Color.Blue, CLOCK_LINE_WIDTH)
-               .DrawEllipse(BluePen, 12, 12, CLOCK_SIZE * 2, CLOCK_SIZE * 2)
+               .DrawEllipse(BluePen, CLOCK_X - CLOCK_SIZE, CLOCK_Y - CLOCK_SIZE, CLOCK_SIZE * 2, CLOCK_SIZE * 2)
             End Using
 
             .TranslateTransform(CLOCK_X, CLOCK_Y)
