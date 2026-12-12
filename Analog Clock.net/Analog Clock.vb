@@ -7,6 +7,7 @@ Option Strict On
 Imports System
 Imports System.DateTime
 Imports System.Drawing
+Imports System.Drawing.Drawing2D
 Imports System.Math
 Imports System.Windows.Forms
 
@@ -31,13 +32,6 @@ Public Class AnalogClockControl
    Private Const SECOND_HAND_LENGTH As Integer = CInt(HOUR_HAND_LENGTH * 1.5)  'Defines the seconds hand's length.
    Private Const SMALL_MARK_LENGTH As Integer = CInt(LARGE_MARK_LENGTH / 2)    'Defines the size of the marking's used to mark the hours.
 
-   'This structure defines the time displayed by the clock.
-   Private Structure TimeStr
-      Public Hour As Integer    'Contains the hour.
-      Public Minute As Integer  'Contains the minute.
-      Public Second As Integer  'Contains the second.
-   End Structure
-
    Public Event HandleException(ExceptionO As Exception)                                      'Defines the exception event.
    Private ControlToolTip As New ToolTip                                                       'Contains this control's tooltip.
    Private WithEvents AnalogClockTimer As New Timer With {.Enabled = True, .Interval = 1000}   'Contains the timer that powers the clock.
@@ -46,7 +40,8 @@ Public Class AnalogClockControl
    Public Sub New()
       Try
          InitializeComponent()
-         DrawClock(CurrentTime(Advance:=False))
+         Me.DoubleBuffered = True
+         Me.Invalidate()
          ControlToolTip.SetToolTip(Me, "Click near the face's edge or use the plus key to set the time.")
       Catch ExceptionO As Exception
          RaiseEvent HandleException(ExceptionO)
@@ -56,21 +51,17 @@ Public Class AnalogClockControl
    'This procedure handles the user's keystrokes.
    Private Sub AnalogClockControl_KeyDown(sender As Object, e As KeyEventArgs) Handles Me.KeyDown
       Try
-         Dim Time As TimeStr = CurrentTime()
+         Dim Time As TimeSpan = CurrentTime()
 
          If e.KeyCode = Keys.Add Then
             With Time
                If e.Shift Then
-                  If .Hour = 11 Then .Hour = 0 Else .Hour += 1
+                  Time = Time.Add(TimeSpan.FromHours(1))
                Else
-                  If .Minute = 59 Then
-                     .Minute = 0
-                     If .Hour = 11 Then .Hour = 0 Else .Hour += 1
-                  Else
-                     .Minute += +1
-                  End If
+                  Time = Time.Add(TimeSpan.FromMinutes(1))
                End If
-               DrawClock(CurrentTime(, NewHour:= .Hour, NewMinute:= .Minute))
+               CurrentTime(, NewHour:=Time.Hours Mod 12, NewMinute:=Time.Minutes)
+               Me.Invalidate()
             End With
          End If
       Catch ExceptionO As Exception
@@ -90,7 +81,16 @@ Public Class AnalogClockControl
                CurrentTime(, , NewMinute:=CInt((GetAngle(e.X, e.Y) - TWELVE_HOUR_ANGLE) / MINUTES_TO_DEGREES))
          End Select
 
-         DrawClock(CurrentTime(Advance:=False))
+         Me.Invalidate()
+      Catch ExceptionO As Exception
+         RaiseEvent HandleException(ExceptionO)
+      End Try
+   End Sub
+
+   'This procedure gives the command to draw the clock.
+   Private Sub AnalogClockControl_Paint(sender As Object, e As PaintEventArgs) Handles Me.Paint
+      Try
+         DrawClock(CurrentTime(), e.Graphics)
       Catch ExceptionO As Exception
          RaiseEvent HandleException(ExceptionO)
       End Try
@@ -108,89 +108,87 @@ Public Class AnalogClockControl
    'This procedure gives the command to display an analog clock.
    Private Sub AnalogClockTimer_Tick(sender As Object, e As EventArgs) Handles AnalogClockTimer.Tick
       Try
-         DrawClock(CurrentTime(Advance:=True))
+         CurrentTime(Advance:=True)
+         Me.Invalidate()
       Catch ExceptionO As Exception
          RaiseEvent HandleException(ExceptionO)
       End Try
    End Sub
 
    'This procedure manages the time displayed by the clock.
-   Private Function CurrentTime(Optional Advance As Boolean = False, Optional NewHour As Integer? = Nothing, Optional NewMinute As Integer? = Nothing, Optional NewSecond As Integer? = Nothing) As TimeStr
+   Private Function CurrentTime(Optional Advance As Boolean = False, Optional NewHour As Integer? = Nothing, Optional NewMinute As Integer? = Nothing, Optional NewSecond As Integer? = Nothing) As TimeSpan
       Try
-         Static Time As New TimeStr With {.Hour = Now.Hour(), .Minute = Now.Minute(), .Second = Now.Second()}
+         Static Time As TimeSpan = Now.TimeOfDay
 
-         With Time
-            If Advance Then
-               If .Second = 59 Then
-                  .Second = 0
-                  If .Minute = 59 Then
-                     .Minute = 0
-                     .Hour = If(.Hour = 11, 0, .Hour + 1)
-                  Else
-                     .Minute += 1
-                  End If
-               Else
-                  .Second += 1
-               End If
-            Else
-               If NewHour IsNot Nothing Then .Hour = NewHour.Value
-               If NewMinute IsNot Nothing Then .Minute = NewMinute.Value
-               If NewSecond IsNot Nothing Then .Second = NewSecond.Value
-            End If
-         End With
+         If Advance Then
+            Time = Time.Add(TimeSpan.FromSeconds(1))
+         Else
+            Time = New TimeSpan(If(NewHour.HasValue, NewHour.Value, Time.Hours),
+                                If(NewMinute.HasValue, NewMinute.Value, Time.Minutes),
+                                If(NewSecond.HasValue, NewSecond.Value, Time.Seconds))
+         End If
 
-         Return Time
+         Return New TimeSpan(Time.Hours Mod 12, Time.Minutes, Time.Seconds)
       Catch ExceptionO As Exception
          RaiseEvent HandleException(ExceptionO)
       End Try
 
-      Return Nothing
+      Return TimeSpan.Zero
    End Function
 
    'This procedure draws an analog clock displaying the specified time.
-   Private Sub DrawClock(DisplayedTime As TimeStr)
+   Private Sub DrawClock(DisplayedTime As TimeSpan, Canvas As Graphics)
       Try
-         Dim HourAsRadians As New Double
+         Dim HourAngle As New Single
          Dim MarkLength As New Integer
-         Dim MinuteAsRadians As New Double
-         Dim SecondAsRadians As New Double
+         Dim MinuteAngle As New Single
+         Dim SecondAngle As New Single
+         Dim State As GraphicsState = Nothing
 
-         Static HourHandX As New Integer
-         Static HourHandY As New Integer
-         Static MinuteHandX As New Integer
-         Static MinuteHandY As New Integer
-         Static SecondHandX As New Integer
-         Static SecondHandY As New Integer
+         With Canvas
+            .SmoothingMode = SmoothingMode.AntiAlias
+            .Clear(Me.BackColor)
 
-         With Me.CreateGraphics
-            .DrawLine(New Pen(Me.BackColor, CLOCK_LINE_WIDTH), CLOCK_X, CLOCK_Y, HourHandX, HourHandY)
-            .DrawLine(New Pen(Me.BackColor, CLOCK_LINE_WIDTH), CLOCK_X, CLOCK_Y, MinuteHandX, MinuteHandY)
-            .DrawLine(New Pen(Me.BackColor, CLOCK_LINE_WIDTH), CLOCK_X, CLOCK_Y, SecondHandX, SecondHandY)
+            Using BluePen As New Pen(Color.Blue, CLOCK_LINE_WIDTH)
+               .DrawEllipse(BluePen, 12, 12, CLOCK_SIZE * 2, CLOCK_SIZE * 2)
+            End Using
 
-            For HourOnFace As Integer = 0 To 11
-               HourAsRadians = ((HourOnFace * HOURS_TO_DEGREES) + TWELVE_HOUR_ANGLE) / DEGREES_PER_RADIAN
-               MarkLength = If(HourOnFace Mod LARGE_MARK_INTERVAL = 0, LARGE_MARK_LENGTH, SMALL_MARK_LENGTH)
-               .DrawLine(New Pen(Color.Yellow, CLOCK_LINE_WIDTH), CInt((Cos(HourAsRadians) * CLOCK_SIZE) + CLOCK_X), CInt((Sin(HourAsRadians) * CLOCK_SIZE) + CLOCK_Y), CInt((Cos(HourAsRadians) * (CLOCK_SIZE - MarkLength)) + CLOCK_X), CInt((Sin(HourAsRadians) * (CLOCK_SIZE - MarkLength)) + CLOCK_Y))
-            Next HourOnFace
-            .DrawEllipse(New Pen(Color.Blue, CLOCK_LINE_WIDTH), 12, 12, CLOCK_SIZE * 2, CLOCK_SIZE * 2)
+            .TranslateTransform(CLOCK_X, CLOCK_Y)
 
-            With DisplayedTime
-               HourAsRadians = (((.Hour + .Minute * MINUTES_TO_FRACTION) * HOURS_TO_DEGREES) + TWELVE_HOUR_ANGLE) / DEGREES_PER_RADIAN
-               SecondAsRadians = ((.Second * SECONDS_TO_DEGREES) + TWELVE_HOUR_ANGLE) / DEGREES_PER_RADIAN
-               MinuteAsRadians = ((.Minute * MINUTES_TO_DEGREES) + TWELVE_HOUR_ANGLE) / DEGREES_PER_RADIAN
-            End With
+            Using YellowPen As New Pen(Color.Yellow, CLOCK_LINE_WIDTH)
+               For HourOnFace As Integer = 0 To 11
+                  MarkLength = If(HourOnFace Mod LARGE_MARK_INTERVAL = 0, LARGE_MARK_LENGTH, SMALL_MARK_LENGTH)
+                  .DrawLine(YellowPen, 0, -CLOCK_SIZE, 0, -(CLOCK_SIZE - MarkLength))
+                  .RotateTransform(HOURS_TO_DEGREES)
+               Next HourOnFace
+            End Using
 
-            HourHandX = CInt((Cos(HourAsRadians) * HOUR_HAND_LENGTH) + CLOCK_X)
-            HourHandY = CInt((Sin(HourAsRadians) * HOUR_HAND_LENGTH) + CLOCK_Y)
-            MinuteHandX = CInt((Cos(MinuteAsRadians) * MINUTE_HAND_LENGTH) + CLOCK_X)
-            MinuteHandY = CInt((Sin(MinuteAsRadians) * MINUTE_HAND_LENGTH) + CLOCK_Y)
-            SecondHandX = CInt((Cos(SecondAsRadians) * SECOND_HAND_LENGTH) + CLOCK_X)
-            SecondHandY = CInt((Sin(SecondAsRadians) * SECOND_HAND_LENGTH) + CLOCK_Y)
+            HourAngle = CSng((DisplayedTime.Hours + DisplayedTime.Minutes * MINUTES_TO_FRACTION) * HOURS_TO_DEGREES)
+            State = .Save()
+            .RotateTransform(HourAngle)
+            Using GreenPen As New Pen(Color.Green, CLOCK_LINE_WIDTH)
+               .DrawLine(GreenPen, 0, 0, 0, -HOUR_HAND_LENGTH)
+            End Using
+            .Restore(State)
 
-            .DrawLine(New Pen(Color.Green, CLOCK_LINE_WIDTH), CLOCK_X, CLOCK_Y, HourHandX, HourHandY)
-            .DrawLine(New Pen(Color.Green, CLOCK_LINE_WIDTH), CLOCK_X, CLOCK_Y, MinuteHandX, MinuteHandY)
-            .DrawLine(New Pen(Color.Red, CLOCK_LINE_WIDTH), CLOCK_X, CLOCK_Y, SecondHandX, SecondHandY)
-            .DrawEllipse(Pens.White, CInt(CLOCK_X - (HAND_NUT_SIZE / 2)), CInt(CLOCK_Y - (HAND_NUT_SIZE / 2)), HAND_NUT_SIZE, HAND_NUT_SIZE)
+            MinuteAngle = CSng(DisplayedTime.Minutes * MINUTES_TO_DEGREES)
+            State = .Save()
+            .RotateTransform(MinuteAngle)
+            Using GreenPen As New Pen(Color.Green, CLOCK_LINE_WIDTH)
+               .DrawLine(GreenPen, 0, 0, 0, -MINUTE_HAND_LENGTH)
+            End Using
+            .Restore(State)
+
+            SecondAngle = CSng(DisplayedTime.Seconds * SECONDS_TO_DEGREES)
+            State = .Save()
+            .RotateTransform(SecondAngle)
+            Using RedPen As New Pen(Color.Red, CLOCK_LINE_WIDTH)
+               .DrawLine(RedPen, 0, 0, 0, -SECOND_HAND_LENGTH)
+            End Using
+            .Restore(State)
+
+            .DrawEllipse(Pens.White, CSng(-HAND_NUT_SIZE / 2), CSng(-HAND_NUT_SIZE / 2), HAND_NUT_SIZE, HAND_NUT_SIZE)
+            .ResetTransform()
          End With
       Catch ExceptionO As Exception
          RaiseEvent HandleException(ExceptionO)
@@ -200,23 +198,9 @@ Public Class AnalogClockControl
    'This procedure converts the specified hand tip position to an angle relative to the clock's center.
    Private Function GetAngle(HandTipX As Integer, HandTipY As Integer) As Integer
       Try
-         Dim HandTip As Point = New Point(HandTipX - CLOCK_X, HandTipY - CLOCK_Y)
-         Dim Hypotenuse As Double = Sqrt((HandTip.X ^ 2) + (HandTip.Y ^ 2))
-         Dim Cosine As Double = Min(HandTip.X, Hypotenuse) / Max(HandTip.X, Hypotenuse)
-         Dim Sine As Double = Min(HandTip.Y, Hypotenuse) / Max(HandTip.Y, Hypotenuse)
-         Dim Angle As Double = Asin(Sine)
+         Dim Angle As Double = Atan2(HandTipY - CLOCK_Y, HandTipX - CLOCK_X) * DEGREES_PER_RADIAN
 
-         If (Sine <= 0 AndAlso Cosine <= 0) OrElse (Sine >= 0 AndAlso Cosine <= 0) Then
-            Angle = PI - Angle
-         ElseIf Sine <= 0 AndAlso Cosine >= 0 Then
-            Angle = (PI * 2) + Angle
-         ElseIf Sine >= 0 AndAlso Cosine >= 0 Then
-            Angle = Angle
-         Else
-            Angle = 0
-         End If
-
-         Return CInt(Angle * (180 / PI))
+         Return CInt(If(Angle < 0, Angle + 360, Angle))
       Catch ExceptionO As Exception
          RaiseEvent HandleException(ExceptionO)
       End Try
